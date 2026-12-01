@@ -25,7 +25,16 @@ It replaces `1 Month End report for licesening.ps1`, and is a separate app from 
 within 30 s   The app imports the file into DATA_DIR\licences.db and moves it to snapshots\processed (kept 30 days)
 ```
 
-- **One snapshot per date.** If a group can't be read (for example a domain controller error), the script tries it again, up to three times and 10 minutes apart. A group that doesn't exist isn't retried. A snapshot where a group still failed is saved as **partial**. Later in the day the snapshot can be taken again with **Admin › Snapshots › Take snapshot now**, which starts the same task. A complete snapshot is never replaced.
+- **One snapshot per date.** If a group can't be read (for example a domain controller error), the script tries it again, up to three times and 10 minutes apart. A group that doesn't exist isn't retried. A snapshot where a group still failed is saved as **partial**.
+- **Admin › Snapshots** offers whichever of these apply today:
+
+  | Today's snapshot | Button | What it does |
+  |---|---|---|
+  | Missing, partial or failed | **Take snapshot now** | Reads everything and fills in or replaces today's snapshot, as the 00:10 run would. |
+  | Complete, but a group was added or switched on since 00:10 | **Add new groups to today's snapshot** | Reads only those groups and adds them. Every other group keeps its 00:10 figures. |
+  | Complete, and not the 1st | **Retake today's snapshot** (asks first) | Reads everything again and replaces today's snapshot, but only if the retake completes. Otherwise the 00:10 snapshot is kept. |
+
+  The 1st is never retaken: its 00:10 snapshot is the previous month's month-end. All three buttons start the same scheduled task, with a note saying what to read. A note from another day is ignored, so the next 00:10 run is never affected. The activity log records who asked, and what was added or kept.
 - **Missed run:** if the server was off at 00:10, the task runs when the server starts. Snapshots taken after 01:00 are marked **late**. Days with no snapshot are listed on the dashboard, and reports for those days use the snapshot from the day before.
 - **Month end:** the 00:10 snapshot on the 1st shows who was in the groups at the end of the previous month, so it is that month's month-end snapshot. During the month, the report uses the latest snapshot and says "to date". If the 1st is missing, it uses the last snapshot taken in the month and says so.
 - **Joiners and leavers** are matched on the AD object (objectGUID), so a change of job title or email isn't counted as someone leaving and joining.

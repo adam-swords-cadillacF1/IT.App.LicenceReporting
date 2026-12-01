@@ -301,14 +301,33 @@ router.post('/admin/cato/test', adminOnly, async (req, res, next) => {
 
 router.get('/admin/snapshots', adminOnly, (req, res) => res.json(snaps.snapshotList()));
 
+router.get('/admin/snapshot-options', adminOnly, (req, res) => res.json(snaps.snapshotOptions()));
+
+// mode: full ("Take snapshot now"), topup ("Add new groups to today's snapshot") or retake ("Retake today's snapshot").
+// Each is only allowed when Admin › Snapshots offers it (snapshotOptions), checked here too.
 router.post('/admin/snapshot-now', adminOnly, async (req, res, next) => {
   try {
-    const today = snaps.snapshotByDate(snaps.localYmd());
-    if (today?.status === 'complete') {
-      throw fail(409, "Today's snapshot is already complete. The next one is taken at 00:10 tomorrow.");
+    const mode = req.body?.mode ?? 'full';
+    if (!['full', 'topup', 'retake'].includes(mode)) throw fail(400, 'Unknown snapshot mode');
+    const opts = snaps.snapshotOptions();
+    if (mode === 'full' && !opts.take) {
+      throw fail(409, "Today's snapshot is already complete. Use Add new groups or Retake today's snapshot instead.");
     }
-    const result = await takeSnapshotNow(who(req));
-    logActivity(who(req), 'Took a snapshot now', result.mode === 'task' ? `started task "${result.task}"` : 'sample data (not on the server)');
+    if (mode === 'topup' && !opts.topUp) throw fail(409, "Every group is already in today's snapshot.");
+    if (mode === 'retake' && !opts.retake) {
+      throw fail(409, opts.monthEnd ? "Today's 00:10 snapshot is last month's month-end, so it can't be retaken."
+        : "There is no complete snapshot for today to retake. Use Take snapshot now.");
+    }
+    const only = mode === 'topup' ? {
+      groups: opts.missing.filter(g => g.source === 'ad').map(g => g.name),
+      entraGroups: opts.missing.filter(g => g.source === 'entra').map(g => g.entraId),
+      cato: opts.missing.some(g => g.source === 'cato'),
+    } : null;
+    const result = await takeSnapshotNow(who(req), { mode, only });
+    const what = { full: 'Took a snapshot now', topup: "Added groups to today's snapshot", retake: "Retook today's snapshot" }[mode];
+    const detail = [mode === 'topup' ? opts.missing.map(g => g.label || g.name).join(', ') : null,
+      result.mode === 'task' ? `started task "${result.task}"` : 'sample data (not on the server)'].filter(Boolean).join('; ');
+    logActivity(who(req), what, detail);
     res.status(202).json(result);
   } catch (err) { next(err); }
 });

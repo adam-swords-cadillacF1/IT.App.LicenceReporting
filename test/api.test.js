@@ -162,6 +162,36 @@ test('Cato page: everyone signed in sees the users and month-to-month change, an
   assert.ok(activity.some(a => a.action === 'Downloaded Cato users report'));
 });
 
+test('snapshot buttons: add new groups after a group is added, and retake (except on the 1st)', async () => {
+  const get = await signIn('admin');
+  const post = body => get('/api/admin/snapshot-now', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let opts = await (await get('/api/admin/snapshot-options')).json();
+  assert.equal(opts.take, false);                       // today's sample snapshot is complete
+  assert.equal((await post({ mode: 'full' })).status, 409);
+  assert.equal((await post({ mode: 'sideways' })).status, 400);
+
+  const groups = await (await get('/api/admin/groups')).json();
+  await get('/api/admin/groups', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groups: [...groups, 'DL-Added-Today'] }) });
+  opts = await (await get('/api/admin/snapshot-options')).json();
+  assert.equal(opts.topUp, true);
+  assert.ok(opts.missing.some(g => g.name === 'DL-Added-Today'));
+  const before = await (await get('/api/members?group=DL-M365-E3-License')).json();
+  assert.equal((await post({ mode: 'topup' })).status, 202);
+  opts = await (await get('/api/admin/snapshot-options')).json();
+  assert.equal(opts.topUp, false);
+  assert.equal((await post({ mode: 'topup' })).status, 409);
+  const added = await (await get('/api/members?group=DL-Added-Today')).json();
+  assert.equal(added.snapshot.date, opts.today.date);
+  const after = await (await get('/api/members?group=DL-M365-E3-License')).json();
+  assert.deepEqual(after.rows, before.rows);            // existing groups keep their 00:10 members
+
+  const retake = await post({ mode: 'retake' });
+  assert.equal(retake.status, opts.monthEnd ? 409 : 202);
+  const activity = await (await get('/api/admin/activity')).json();
+  assert.ok(activity.some(a => a.action === "Added groups to today's snapshot" && /DL-Added-Today/.test(a.detail)));
+  assert.ok(activity.some(a => a.action === 'Groups added to the snapshot' && /added DL-Added-Today/.test(a.detail)));
+});
+
 test('friendly names: an admin sets them, they show in the API and Excel, and viewers cannot change them', async () => {
   const admin = await signIn('admin');
   const put = (get, body) => get('/api/admin/group-labels', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

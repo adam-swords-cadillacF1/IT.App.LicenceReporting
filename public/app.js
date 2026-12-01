@@ -495,16 +495,28 @@ async function renderAdmin(params) {
 }
 
 async function adminSnapshots(el) {
-  const list = await api('GET', '/api/admin/snapshots');
-  const today = list.find(s => s.date === state.meta.today);
-  const canTake = !today || today.status !== 'complete';
+  const [list, opts] = await Promise.all([api('GET', '/api/admin/snapshots'), api('GET', '/api/admin/snapshot-options')]);
+  const missingNames = opts.missing.map(g => `${esc(g.label || g.name)}${g.label ? ` <span class="muted">(${esc(g.name)})</span>` : ''}`).join(', ');
+  const buttons = [];
+  if (opts.take) {
+    buttons.push(`<div class="actions"><button class="btn primary" type="button" data-mode="full">Take snapshot now</button>
+      <span class="muted">${opts.today ? "Today's snapshot is incomplete, so it can be taken again." : 'There is no snapshot for today yet.'}</span></div>`);
+  } else {
+    buttons.push(`<div class="actions"><button class="btn primary" type="button" data-mode="topup" ${opts.topUp ? '' : 'disabled'}>Add new groups to today's snapshot</button>
+      <span class="muted">${opts.topUp ? `Reads only: ${missingNames}. Every other group keeps its 00:10 figures.`
+        : "Every group is already in today's snapshot. Groups added or switched on later in the day can be added here."}</span></div>`);
+    buttons.push(`<div class="actions" style="margin-top:10px">${opts.retake
+      ? `<button class="btn" type="button" data-mode="retake">Retake today's snapshot</button>
+         <span class="muted">Reads every group again and replaces today's 00:10 snapshot, if the retake completes.</span>`
+      : `<button class="btn" type="button" disabled>Retake today's snapshot</button>
+         <span class="muted">Not on the 1st: this morning's 00:10 snapshot is last month's month-end, so it's kept as it is.</span>`}</div>`);
+  }
   el.innerHTML = `
     <div class="card">
-      <div class="card-head"><h2>Daily snapshot</h2></div>
+      <div class="card-head"><h2>Daily snapshot</h2>${opts.today ? `<span class="muted">Today's: taken ${esc(fmtTime(opts.today.takenAt))} ${snapshotBadge(opts.today)}</span>` : ''}</div>
       <p>Taken every day at 00:10 by the <span class="mono">LicenceReporting snapshot</span> scheduled task on the server. If the server was off at
       00:10, it runs when the server starts. A group that can't be read is tried up to three times, 10 minutes apart, before the snapshot is saved.</p>
-      <div class="actions"><button id="take" class="btn primary" type="button" ${canTake ? '' : 'disabled'}>Take snapshot now</button>
-        <span class="muted">${canTake ? (today ? "Today's snapshot is incomplete, so it can be taken again." : 'There is no snapshot for today yet.') : "Today's snapshot is complete."}</span></div>
+      ${buttons.join('')}
     </div>
     <div class="card"><div class="card-head"><h2>History</h2><span class="muted">${list.length} snapshot${list.length === 1 ? '' : 's'}</span></div>
       <div class="table-wrap"><table class="table">
@@ -514,12 +526,16 @@ async function adminSnapshots(el) {
           <td>${s.problems.map(p => `${esc(p.name)}: ${esc(p.error)}`).join('<br>')}</td><td>${esc(s.requestedBy || '')}</td></tr>`).join('')
           || '<tr><td colspan="7" class="muted">No snapshots yet.</td></tr>'}</tbody>
       </table></div></div>`;
-  document.getElementById('take').addEventListener('click', async e => {
-    e.target.disabled = true;
+  el.querySelectorAll('button[data-mode]').forEach(btn => btn.addEventListener('click', async () => {
+    const mode = btn.dataset.mode;
+    if (mode === 'retake' && !confirm("Retake today's snapshot?\n\nEvery group is read again now, and today's 00:10 snapshot is replaced if the retake completes. "
+      + "Today's figures, and joiners and leavers for today, will then show the position now instead of at 00:10.")) return;
+    el.querySelectorAll('button[data-mode]').forEach(b => { b.disabled = true; });
     try {
-      const r = await api('POST', '/api/admin/snapshot-now');
-      toast(r.mode === 'task' ? 'Snapshot started. It usually takes under a minute; this page refreshes when it arrives.'
-        : `Sample snapshot taken (development)${r.cato === 'live' ? ', with the Cato group read from the real Cato API' : r.cato === 'sample' ? '; Cato isn\'t configured here, so its group is made up' : ''}.`);
+      const r = await api('POST', '/api/admin/snapshot-now', { mode });
+      const what = { full: 'Snapshot started', topup: 'Adding the new groups', retake: 'Retake started' }[mode];
+      toast(r.mode === 'task' ? `${what}. It usually takes under a minute; this page refreshes when it's done.`
+        : `${what} with sample data (development)${r.cato === 'live' ? ', with the Cato group read from the real Cato API' : r.cato === 'sample' ? '; Cato isn\'t configured here, so its group is made up' : ''}.`);
       const started = Date.now();
       const poll = async () => {
         state.meta = await api('GET', '/api/meta');
@@ -531,8 +547,8 @@ async function adminSnapshots(el) {
         setTimeout(poll, 5000);
       };
       setTimeout(poll, r.mode === 'task' ? 5000 : 0);
-    } catch (err) { toast(err.message, true); e.target.disabled = false; }
-  });
+    } catch (err) { toast(err.message, true); route(); }
+  }));
 }
 
 async function adminGroups(el) {

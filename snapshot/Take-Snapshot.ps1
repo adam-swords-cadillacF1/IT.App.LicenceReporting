@@ -85,22 +85,41 @@ try {
     $entraGroups = @($list.entraGroups | Where-Object { $_ -and $_.id })
     $catoWanted = [bool]($list.cato -and $list.cato.name)
     if (-not $groupNames.Count -and -not $entraGroups.Count -and -not $catoWanted) { throw "The group list in $groupsFile is empty." }
-    if ($groupNames.Count -and -not $SkipModuleImport) { Import-Module ActiveDirectory -ErrorAction Stop }
 
-    # "Take snapshot now" in the app leaves a note of who asked; only trust a recent one
+    # The app's snapshot buttons leave a note of who asked and what for. Only a recent note made today counts, so one
+    # left behind (e.g. the task was already running) can't change how the next day's 00:10 run works.
+    #   full   - Take snapshot now: everything, as at 00:10
+    #   topup  - Add new groups to today's snapshot: only the groups listed in "only"; the app merges them in
+    #   retake - Retake today's snapshot: everything; the app replaces today's snapshot only if this one is complete
     $requestedBy = $null
+    $mode = 'full'
     if (Test-Path $request) {
         try {
-            if ((Get-Item $request).LastWriteTime -gt (Get-Date).AddMinutes(-30)) {
-                $requestedBy = [string](Get-Content $request -Raw -Encoding UTF8 | ConvertFrom-Json).requestedBy
+            $note = Get-Content $request -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ((Get-Item $request).LastWriteTime -gt (Get-Date).AddMinutes(-30) -and
+                (-not $note.date -or $note.date -eq $started.ToString('yyyy-MM-dd'))) {
+                $requestedBy = [string]$note.requestedBy
+                if ($note.mode -in @('topup', 'retake')) { $mode = [string]$note.mode }
+                if ($mode -eq 'topup') {
+                    $onlyAd = @($note.only.groups | Where-Object { $_ })
+                    $onlyEntra = @($note.only.entraGroups | Where-Object { $_ } | ForEach-Object { ([string]$_).ToLower() })
+                    $groupNames = @($groupNames | Where-Object { $onlyAd -contains $_ })
+                    $entraGroups = @($entraGroups | Where-Object { $onlyEntra -contains ([string]$_.id).ToLower() })
+                    $catoWanted = $catoWanted -and [bool]$note.only.cato
+                }
             }
         } catch { }
         Remove-Item $request -Force -ErrorAction SilentlyContinue
     }
+    if ($mode -eq 'topup' -and -not $groupNames.Count -and -not $entraGroups.Count -and -not $catoWanted) {
+        Write-Log "Add new groups: none of the requested groups are in the group list any more, so there is nothing to read"
+        exit 0
+    }
+    if ($groupNames.Count -and -not $SkipModuleImport) { Import-Module ActiveDirectory -ErrorAction Stop }
 
     $who = [Environment]::UserName
     try { $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { }
-    Write-Log "Snapshot of $($groupNames.Count) AD and $($entraGroups.Count) Entra group(s)$(if ($catoWanted) { ' and the Cato ZTNA users' }) as $who$(if ($requestedBy) { ", requested by $requestedBy" })"
+    Write-Log "$(@{ full = 'Snapshot'; topup = 'Adding to today''s snapshot'; retake = 'Retaking today''s snapshot' }[$mode]) of $($groupNames.Count) AD and $($entraGroups.Count) Entra group(s)$(if ($catoWanted) { ' and the Cato ZTNA users' }) as $who$(if ($requestedBy) { ", requested by $requestedBy" })"
     $userProps = @('DisplayName', 'mail', 'Title', 'Department', 'Enabled', 'ObjectGUID', 'SamAccountName', 'GivenName', 'Surname')
     $contactProps = @('displayName', 'mail', 'title', 'department', 'objectGUID', 'name')
 
@@ -269,6 +288,7 @@ try {
         date        = $date
         takenAt     = $started.ToString('o')
         requestedBy = $requestedBy
+        mode        = $mode
         computer    = $env:COMPUTERNAME
         runAs       = $who
         groups      = $groups
