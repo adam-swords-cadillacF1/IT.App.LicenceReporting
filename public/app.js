@@ -480,6 +480,264 @@ async function renderMonthEnd(params) {
   await load();
 }
 
+// ── Contract licences ────────────────────────────────────────────────────────
+
+const LICENCE_TYPES = { subscription: 'Subscription', perpetual: 'Perpetual' };
+const CONTRACT_FILE_MAX = 5 * 1024 * 1024;   // the server's limit (lib/contracts.js), checked here before saving
+const plural = (n, word) => `${num(n)} ${word}${n === 1 ? '' : 's'}`;
+const fmtSize = b => (b < 1024 ? `${b} bytes` : b < 1024 * 1024 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`);
+
+function renewalBadge(c) {
+  if (c.status === 'none') return '<span class="badge">No renewal date</span>';
+  if (c.status === 'overdue') return `<span class="badge crit"><span class="status-icon">✕</span>Renewal passed ${plural(-c.daysLeft, 'day')} ago</span>`;
+  if (c.status === 'due') {
+    return `<span class="badge warn"><span class="status-icon">!</span>${c.daysLeft === 0 ? 'Renews today' : `Renews in ${plural(c.daysLeft, 'day')}`}</span>`;
+  }
+  return '<span class="badge"><span class="dot" style="background:var(--good)"></span>In date</span>';
+}
+const licenceHeld = c => [c.hasLicenceNumber ? 'Number' : null, c.fileCount ? plural(c.fileCount, 'file') : null].filter(Boolean).join(' + ') || '—';
+
+function renderContracts(params) {
+  if (params.get('new')) return contractForm(null);
+  if (params.get('edit')) return contractForm(Number(params.get('edit')));
+  if (params.get('id')) return contractDetail(Number(params.get('id')));
+  return contractList(params);
+}
+
+async function contractList(params) {
+  const { contracts: all, dueWithinDays } = await api('GET', '/api/contracts');
+  const isAdmin = state.me.role === 'admin';
+  const overdue = all.filter(c => c.status === 'overdue');
+  const due = all.filter(c => c.status === 'due');
+  // The list comes soonest renewal first, so passed renewals lead
+  const upcoming = all.filter(c => c.status === 'overdue' || c.status === 'due');
+  const subs = all.filter(c => c.licenceType === 'subscription').length;
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Contract licences</h1><p>Licences bought on contract, who owns them, and when they renew.</p></div>
+      ${isAdmin ? '<div class="actions"><a class="btn primary" href="#/contracts?new=1">Add contract licence</a></div>' : ''}</div>
+    <div class="hero-row">
+      <div class="tile"><div class="label">Contract licences</div><div class="value">${num(all.length)}</div>
+        <div class="sub">${num(subs)} subscription, ${num(all.length - subs)} perpetual</div></div>
+      <div class="tile${due.length ? ' warn' : ''}"><div class="label">Renewing in the next ${dueWithinDays} days</div><div class="value">${num(due.length)}</div>
+        <div class="sub">${due.length ? `Next: ${esc(due[0].name)}, ${esc(fmtDate(due[0].renewalDate))}` : 'Nothing coming up'}</div></div>
+      <div class="tile${overdue.length ? ' crit' : ''}"><div class="label">Renewal date passed</div><div class="value">${num(overdue.length)}</div>
+        <div class="sub">${overdue.length ? 'Renew them, or update the renewal date' : 'None'}</div></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Renewals coming up</h2><span class="muted">Renewal date passed, or in the next ${dueWithinDays} days</span></div>
+      ${upcoming.length ? `<div class="table-wrap"><table class="table">
+        <thead><tr><th>Renewal date</th><th>Status</th><th>Licence</th><th>Supplier</th><th>Licence owner</th><th>PO number</th></tr></thead>
+        <tbody>${upcoming.map(c => `<tr class="row-link" data-id="${c.id}"><td class="nowrap">${esc(fmtDate(c.renewalDate))}</td><td>${renewalBadge(c)}</td>
+          <td>${esc(c.name)}</td><td>${esc(c.supplier)}</td><td>${esc(c.owner)}</td><td>${esc(c.poNumber)}</td></tr>`).join('')}</tbody></table></div>`
+        : `<p class="muted" style="margin:0">Nothing renews in the next ${dueWithinDays} days.</p>`}
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>All contract licences</h2><span class="muted" id="c-count"></span></div>
+      <div class="filters">
+        <div class="field grow"><label for="c-search">Search</label>
+          <input id="c-search" type="search" placeholder="Licence, supplier, owner, PO number…" value="${esc(params.get('q') || '')}"></div>
+        <div class="field"><label for="c-type">Type</label><select id="c-type"><option value="">All types</option>${
+          Object.entries(LICENCE_TYPES).map(([k, v]) => `<option value="${k}" ${params.get('type') === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+      </div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>Licence</th><th>Type</th><th>Supplier</th><th>Licence owner</th><th>PO number</th><th>Renewal date</th><th>Status</th><th>Licence held</th></tr></thead>
+        <tbody id="c-rows"></tbody></table></div>
+    </div>`;
+  const fSearch = document.getElementById('c-search');
+  const fType = document.getElementById('c-type');
+  const draw = () => {
+    const q = fSearch.value.trim().toLowerCase();
+    setQuery('contracts', { q: fSearch.value.trim(), type: fType.value });
+    const rows = all.filter(c => (!fType.value || c.licenceType === fType.value)
+      && (!q || [c.name, c.supplier, c.owner, c.poNumber].some(v => String(v || '').toLowerCase().includes(q))));
+    document.getElementById('c-rows').innerHTML = rows.map(c => `<tr class="row-link" data-id="${c.id}">
+        <td>${esc(c.name)}</td><td>${esc(LICENCE_TYPES[c.licenceType])}</td><td>${esc(c.supplier)}</td><td>${esc(c.owner)}</td>
+        <td>${esc(c.poNumber)}</td><td class="nowrap">${c.renewalDate ? esc(fmtDate(c.renewalDate)) : '—'}</td><td>${renewalBadge(c)}</td>
+        <td>${esc(licenceHeld(c))}</td></tr>`).join('')
+      || `<tr><td colspan="8" class="muted">${all.length ? 'Nothing matches.' : `No contract licences yet.${isAdmin ? ' Use <a href="#/contracts?new=1">Add contract licence</a>.' : ''}`}</td></tr>`;
+    document.getElementById('c-count').textContent = rows.length === all.length ? plural(all.length, 'licence') : `${num(rows.length)} of ${num(all.length)} shown`;
+  };
+  fSearch.addEventListener('input', draw);
+  fType.addEventListener('change', draw);
+  draw();
+  view.querySelectorAll('table').forEach(table => table.addEventListener('click', e => {
+    const tr = e.target.closest('tr[data-id]');
+    if (tr && !e.target.closest('a')) location.hash = `#/contracts?id=${tr.dataset.id}`;
+  }));
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(',') + 1));
+    r.onerror = () => reject(new Error(`Couldn't read ${file.name}`));
+    r.readAsDataURL(file);
+  });
+}
+// Checked before anything is saved, so a contract isn't saved with a file silently left off
+const fileProblems = files => files.map(f => (!f.size ? `${f.name} is empty`
+  : f.size > CONTRACT_FILE_MAX ? `${f.name} is ${fmtSize(f.size)}; the limit is ${fmtSize(CONTRACT_FILE_MAX)}` : null)).filter(Boolean);
+// Uploads one at a time; returns the files that failed, with the reason
+async function uploadFiles(id, files) {
+  const failed = [];
+  for (const file of files) {
+    try {
+      await api('POST', `/api/contracts/${id}/files`, { filename: file.name, data: await fileToBase64(file) });
+    } catch (err) { failed.push(`${file.name}: ${err.message}`); }
+  }
+  return failed;
+}
+
+async function contractDetail(id) {
+  const c = await api('GET', `/api/contracts/${id}`);
+  const isAdmin = state.me.role === 'admin';
+  const heldItems = [c.hasLicenceNumber ? 'a licence number' : null, c.fileCount ? plural(c.fileCount, 'licence file') : null].filter(Boolean);
+  const held = heldItems.length ? `Held: ${heldItems.join(' and ')}.` : 'No licence number or licence files are held.';
+  view.innerHTML = `
+    <div class="page-head"><div><p><a href="#/contracts">← Contract licences</a></p><h1>${esc(c.name)}</h1>
+      <p>${esc(LICENCE_TYPES[c.licenceType])} ${renewalBadge(c)}</p></div>
+      ${isAdmin ? `<div class="actions"><a class="btn" href="#/contracts?edit=${c.id}">Edit</a>
+        <button id="c-delete" class="btn danger" type="button">Delete</button></div>` : ''}</div>
+    ${c.status === 'overdue' ? alertBox('crit', `The renewal date, ${esc(fmtDate(c.renewalDate))}, has passed. Once it's renewed, ${isAdmin ? 'edit it to' : 'IT can'} set the next renewal date.`)
+      : c.status === 'due' ? alertBox('warn', `Renews on ${esc(fmtDate(c.renewalDate))}.`) : ''}
+    <div class="detail-layout">
+      <div>
+        <div class="card"><div class="card-head"><h2>Details</h2></div>
+          <dl class="facts">
+            <dt>Name of licence</dt><dd>${esc(c.name)}</dd>
+            <dt>Licence type</dt><dd>${esc(LICENCE_TYPES[c.licenceType])}</dd>
+            <dt>Renewal date</dt><dd>${c.renewalDate ? esc(fmtDate(c.renewalDate)) : '—'}</dd>
+            <dt>Licence owner</dt><dd>${esc(c.owner) || '—'}</dd>
+            <dt>PO number</dt><dd>${esc(c.poNumber) || '—'}</dd>
+            <dt>Supplier</dt><dd>${esc(c.supplier) || '—'}</dd>
+          </dl></div>
+        <div class="card"><div class="card-head"><h2>Licence number and files</h2></div>
+          ${isAdmin ? `
+            <h3>Licence number</h3>
+            ${c.licenceNumber ? `<pre class="licence-key mono">${esc(c.licenceNumber)}</pre>
+              <div class="actions"><button id="c-copy" class="btn small" type="button">Copy</button></div>` : '<p class="muted">None entered.</p>'}
+            <h3 style="margin-top:16px">Licence files</h3>
+            ${c.files.length ? `<ul class="files plain">${c.files.map(f => `<li><div><a href="/api/contracts/${c.id}/files/${f.id}">${esc(f.filename)}</a>
+              <span class="size">${esc(fmtSize(f.size))}</span><div class="when">Added ${esc(fmtDateTime(f.uploadedAt))} by ${esc(f.uploadedBy)}</div></div>
+              <button class="btn ghost small" type="button" data-remove-file="${f.id}" data-name="${esc(f.filename)}">Remove</button></li>`).join('')}</ul>`
+              : '<p class="muted">No files attached.</p>'}
+            <div class="field"><label for="c-files">Attach licence files</label><input id="c-files" type="file" multiple>
+              <div class="hint">Up to ${fmtSize(CONTRACT_FILE_MAX)} each. They're downloaded, never opened in the browser.</div></div>`
+            : `<p>${held}</p><p class="muted">Only IT admins can see licence numbers and licence files.</p>`}
+        </div>
+      </div>
+      <div class="card"><div class="card-head"><h2>Record</h2></div>
+        <dl class="facts">
+          <dt>Added</dt><dd>${esc(fmtDateTime(c.createdAt))}<div class="sub-name">${esc(c.createdBy)}</div></dd>
+          <dt>Last changed</dt><dd>${esc(fmtDateTime(c.updatedAt))}<div class="sub-name">${esc(c.updatedBy)}</div></dd>
+        </dl></div>
+    </div>`;
+  if (!isAdmin) return;
+  document.getElementById('c-copy')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(c.licenceNumber); toast('Licence number copied.'); } catch { toast('Couldn\'t copy: select the text and copy it instead.', true); }
+  });
+  document.getElementById('c-delete').addEventListener('click', async () => {
+    const extra = [c.licenceNumber ? 'its licence number' : null, c.files.length ? plural(c.files.length, 'licence file') : null].filter(Boolean);
+    if (!confirm(`Delete ${c.name}?${extra.length ? `\n\nThis also deletes ${extra.join(' and ')}.` : ''} This can't be undone.`)) return;
+    try {
+      await api('DELETE', `/api/contracts/${c.id}`);
+      toast(`${c.name} deleted.`);
+      location.hash = '#/contracts';
+    } catch (err) { toast(err.message, true); }
+  });
+  view.querySelectorAll('[data-remove-file]').forEach(btn => btn.addEventListener('click', async () => {
+    if (!confirm(`Remove ${btn.dataset.name}? This can't be undone.`)) return;
+    try {
+      await api('DELETE', `/api/contracts/${c.id}/files/${btn.dataset.removeFile}`);
+      toast(`${btn.dataset.name} removed.`);
+      route();
+    } catch (err) { toast(err.message, true); }
+  }));
+  document.getElementById('c-files').addEventListener('change', async e => {
+    const files = [...e.target.files];
+    const problems = fileProblems(files);
+    if (problems.length) { toast(`Nothing attached: ${problems.join('; ')}`, true); e.target.value = ''; return; }
+    e.target.disabled = true;
+    const failed = await uploadFiles(c.id, files);
+    if (failed.length) toast(`Not attached: ${failed.join('; ')}`, true);
+    else toast(`${plural(files.length, 'file')} attached.`);
+    route();
+  });
+}
+
+async function contractForm(id) {
+  if (state.me.role !== 'admin') { view.innerHTML = alertBox('crit', 'Only IT admins can add or change contract licences.'); return; }
+  const [c, { contracts: all }] = await Promise.all([id ? api('GET', `/api/contracts/${id}`) : null, api('GET', '/api/contracts')]);
+  const options = key => [...new Set(all.map(x => x[key]).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+    .map(v => `<option value="${esc(v)}"></option>`).join('');
+  const back = id ? `#/contracts?id=${id}` : '#/contracts';
+  view.innerHTML = `
+    <div class="page-head"><div><p><a href="${back}">← ${id ? esc(c.name) : 'Contract licences'}</a></p>
+      <h1>${id ? 'Edit contract licence' : 'Add contract licence'}</h1></div></div>
+    <form id="c-form" class="card" novalidate>
+      <div class="form-grid">
+        <div class="field full"><label for="f-name" class="req">Name of licence</label>
+          <input id="f-name" type="text" maxlength="200" placeholder="e.g. Autodesk AutoCAD"></div>
+        <div class="field"><label for="f-type" class="req">Licence type</label>
+          <select id="f-type"><option value="">Choose…</option>${Object.entries(LICENCE_TYPES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+        <div class="field"><label for="f-renewal" id="f-renewal-label">Renewal date</label><input id="f-renewal" type="date">
+          <div class="hint" id="f-renewal-hint"></div></div>
+        <div class="field"><label for="f-supplier" class="req">Supplier</label>
+          <input id="f-supplier" type="text" maxlength="200" list="dl-supplier" autocomplete="off"><datalist id="dl-supplier">${options('supplier')}</datalist></div>
+        <div class="field"><label for="f-owner" class="req">Licence owner</label>
+          <input id="f-owner" type="text" maxlength="200" list="dl-owner" autocomplete="off"><datalist id="dl-owner">${options('owner')}</datalist></div>
+        <div class="field"><label for="f-po">PO number</label><input id="f-po" type="text" maxlength="100" autocomplete="off"></div>
+        <div class="field full"><label for="f-number">Licence number</label>
+          <textarea id="f-number" class="licence-number" maxlength="10000" spellcheck="false" autocomplete="off"
+            placeholder="Licence key, serial number or activation code"></textarea>
+          <div class="hint">Type or paste the licence details, attach a licence file below, or both.</div></div>
+        <div class="field full"><label for="f-files">Licence files</label><input id="f-files" type="file" multiple>
+          <div class="hint">${id && c.files.length ? `Already attached: ${c.files.map(f => esc(f.filename)).join(', ')}. To remove one, use the licence's page. ` : ''}Up to ${fmtSize(CONTRACT_FILE_MAX)} each.</div></div>
+      </div>
+      <div id="f-msg" style="margin-top:14px"></div>
+      <div class="actions"><button id="f-save" class="btn primary" type="submit">${id ? 'Save changes' : 'Save contract licence'}</button>
+        <a class="btn ghost" href="${back}">Cancel</a></div>
+    </form>`;
+  const f = name => document.getElementById(`f-${name}`);
+  if (c) {
+    f('name').value = c.name;
+    f('type').value = c.licenceType;
+    f('renewal').value = c.renewalDate || '';
+    f('supplier').value = c.supplier;
+    f('owner').value = c.owner;
+    f('po').value = c.poNumber;
+    f('number').value = c.licenceNumber;
+  }
+  const typeChanged = () => {
+    const perpetual = f('type').value === 'perpetual';
+    f('renewal-label').classList.toggle('req', !perpetual);
+    f('renewal-hint').textContent = perpetual ? 'Optional for a perpetual licence, e.g. when support or maintenance renews.' : 'When the subscription renews.';
+  };
+  f('type').addEventListener('change', typeChanged);
+  typeChanged();
+  document.getElementById('c-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const msg = f('msg');
+    msg.innerHTML = '';
+    const files = [...f('files').files];
+    const problems = fileProblems(files);
+    if (problems.length) { msg.innerHTML = alertBox('crit', `Nothing was saved: ${problems.map(esc).join('; ')}`); return; }
+    f('save').disabled = true;
+    try {
+      const body = { name: f('name').value, licenceType: f('type').value, renewalDate: f('renewal').value, supplier: f('supplier').value,
+        owner: f('owner').value, poNumber: f('po').value, licenceNumber: f('number').value };
+      const saved = await api(id ? 'PUT' : 'POST', id ? `/api/contracts/${id}` : '/api/contracts', body);
+      const failed = await uploadFiles(saved.id, files);
+      if (failed.length) toast(`Saved, but not attached: ${failed.join('; ')}`, true);
+      else toast(id ? 'Changes saved.' : `${saved.name} saved.`);
+      location.hash = `#/contracts?id=${saved.id}`;
+    } catch (err) {
+      msg.innerHTML = alertBox('crit', esc(err.message));
+      f('save').disabled = false;
+    }
+  });
+}
+
 // ── Admin ────────────────────────────────────────────────────────────────────
 
 const ADMIN_TABS = { snapshots: 'Snapshots', groups: 'Groups', settings: 'Settings', activity: 'Activity' };
@@ -745,7 +1003,8 @@ async function adminActivity(el) {
 
 // ── Shell ────────────────────────────────────────────────────────────────────
 
-const PAGES = { dashboard: renderDashboard, members: renderMembers, compare: renderCompare, 'month-end': renderMonthEnd, cato: renderCato, admin: renderAdmin };
+const PAGES = { dashboard: renderDashboard, members: renderMembers, compare: renderCompare, 'month-end': renderMonthEnd, cato: renderCato,
+  contracts: renderContracts, admin: renderAdmin };
 
 async function route() {
   const { page, params } = parseHash();
@@ -756,6 +1015,9 @@ async function route() {
   try {
     state.meta = await api('GET', '/api/meta');
     document.querySelectorAll('.cato-only').forEach(el => el.classList.toggle('hidden', !state.meta.cato));
+    const due = document.getElementById('contracts-due');
+    due.textContent = state.meta.contractsDue || '';
+    due.classList.toggle('hidden', !state.meta.contractsDue);
     await render(params);
   } catch (err) {
     view.innerHTML = alertBox('crit', esc(err.message));

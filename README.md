@@ -85,6 +85,18 @@ Switch on **Admin › Groups › Cato ZTNA users** to add the users holding a Ca
 - **app.env instead (optional):** if nothing is saved in the app, `CATO_ACCOUNT_ID` and `CATO_API_KEY` in app.env are used instead, and Settings says so. Once the values are saved in the app, they replace app.env's for Cato. `CATO_API_URL` in app.env is only needed if Cato gives you a different address. The default is `https://api.catonetworks.com/api/v1/graphql2`.
 - **Network:** the server needs outbound HTTPS to `api.catonetworks.com`. Throttling and passing faults are retried, and a Cato failure is retried like a domain controller error.
 
+### Contract licences
+
+The **Contract licences** menu item lists software bought on contract, separately from the group snapshots. Each entry has:
+
+- the name of the licence, the licence type (Subscription or Perpetual) and the renewal date. A subscription must have a renewal date. For a perpetual licence the date is optional, for example when support renews.
+- the licence owner, the supplier and the PO number. The PO number is optional.
+- the licence number (free text, which can run over several lines) and/or licence files, up to 5 MB each and 20 per licence.
+
+The page opens with **Renewals coming up**: every renewal in the next 30 days, plus any whose renewal date has passed. The menu item shows how many there are. Once a licence is renewed, edit it and set the next renewal date.
+
+Everyone signed in can see the list and the renewals. Only Admins can add, change or delete licences, and only Admins see licence numbers and licence files. Viewers only see whether they are held. Licence files are stored in the database (`contract_files`), so they are included in the deploy backups of `data`. They are always downloaded, never opened in the browser. Snapshot retention never deletes contract licences.
+
 ### Compared with the old script
 
 - One LDAP query per group, using the in-chain matching rule `1.2.840.113556.1.4.1941`. It returns every nested member with their details. The old script made a separate `Get-ADUser` call for each member, so this is much faster, and it isn't limited to 5,000 members as `Get-ADGroupMember` is through AD Web Services.
@@ -97,10 +109,10 @@ Access is set by the app roles on the Entra app registration. Assign people or g
 
 | Role | For | Can |
 |---|---|---|
-| `Viewer` | Finance | Dashboard, all reports, Excel downloads |
-| `Admin` | IT | Everything a Viewer can, plus Admin: group list, snapshot history, Take snapshot now, retention, activity log |
+| `Viewer` | Finance | Dashboard, all reports, Excel downloads, Contract licences (read-only, without licence numbers or files) |
+| `Admin` | IT | Everything a Viewer can, plus Admin: group list, snapshot history, Take snapshot now, retention, activity log; and adding, changing and deleting contract licences, with their licence numbers and files |
 
-Anyone without one of these roles can't sign in. The server checks the role on every Admin request. The activity log records sign-ins, every download (who, which report, which dates), group list changes, retention changes and every snapshot.
+Anyone without one of these roles can't sign in. The server checks the role on every Admin request. The activity log records sign-ins, every download (who, which report, which dates), group list changes, retention changes and every snapshot, as well as contract licences being added, changed or deleted and licence files being attached, downloaded or removed. Licence numbers are never written to the log; it only records that one changed.
 
 ## Run it locally
 

@@ -17,6 +17,7 @@ const { db, DATA_DIR, logActivity } = require('./lib/db');
 const SqliteSessionStore = require('./lib/session-store');
 const snaps = require('./lib/snapshots');
 const { router: apiRouter } = require('./routes/api');
+const { router: contractsRouter } = require('./routes/contracts');
 
 const PORT = Number(process.env.PORT) || 3003;
 const AUTH_MODE = process.env.AUTH_MODE || 'dev';
@@ -66,7 +67,11 @@ app.use(helmet({
 // Static files come before the session middleware, so they never carry a session cookie (the reverse
 // proxy may cache them)
 app.use(express.static(PUBLIC_DIR, { index: false }));
-app.use(express.json({ limit: '100kb' }));
+// Request bodies are limited to 100 KB, except licence file uploads, which routes/contracts.js reads with its own
+// larger limit once the sign-in and admin checks have passed
+const jsonBody = express.json({ limit: '100kb' });
+const FILE_UPLOAD = /^\/api\/contracts\/\d+\/files\/?$/;
+app.use((req, res, next) => (req.method === 'POST' && FILE_UPLOAD.test(req.path) ? next() : jsonBody(req, res, next)));
 app.use(session({
   name: 'lr.sid',
   secret: sessionSecret(),
@@ -122,7 +127,9 @@ if (AUTH_MODE === 'entra') {
 
 // ── App ──────────────────────────────────────────────────────────────────────
 
-app.use('/api', (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Not signed in' })), apiRouter);
+app.use('/api', (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Not signed in' })));
+app.use('/api/contracts', contractsRouter);
+app.use('/api', apiRouter);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 app.get('/', (req, res) => (req.user ? res.sendFile(path.join(PUBLIC_DIR, 'index.html')) : res.redirect('/login')));

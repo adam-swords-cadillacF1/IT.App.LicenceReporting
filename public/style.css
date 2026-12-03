@@ -400,3 +400,12 @@ textarea.groups { min-height: 320px; font-family: ui-monospace, "Cascadia Mono",
 /* Cato page: the month whose users are shown */
 .table tr.selected td { background: var(--surface-2); box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
 .table tr.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
+
+/* Contract licences */
+.pill.warn { background: var(--warning); color: #000; }
+.tile.crit { border-color: var(--critical); background: linear-gradient(var(--crit-bg), var(--crit-bg)), var(--surface); }
+.licence-key { background: var(--plane); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; margin: 0 0 8px;
+  white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow: auto; }
+textarea.licence-number { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.files.plain li { grid-template-columns: 1fr auto; }
+.files .size { color: var(--muted); font-size: 12px; }

@@ -54,6 +54,8 @@ router.get('/meta', (req, res) => {
     groups: snaps.monitoredGroups().map(g => ({ name: g.name, label: g.label, source: g.source })),
     // The Cato page is offered once Cato has been switched on (its history stays after it's switched off)
     cato: (g => (g ? { name: g.name, label: g.label, monitored: Boolean(g.monitored) } : null))(snaps.catoGroup()),
+    // Contract licence renewals that have passed or are coming up, shown next to the menu item
+    contractsDue: require('../lib/contracts').dueCount(),
   });
 });
 
